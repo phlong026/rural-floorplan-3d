@@ -14,7 +14,7 @@ from typing import Any
 import fitz
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .models import ConfirmRequest
@@ -30,6 +30,7 @@ DATA_ROOT = Path(os.getenv("RECOGNITION_DATA_DIR", SERVICE_ROOT / "data"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024)))
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "24000000"))
 MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "20"))
+MAX_REQUEST_BODY_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024
 ALLOWED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".pdf", ".dxf"}
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
 
@@ -51,6 +52,65 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+class RequestBodyTooLarge(Exception):
+    pass
+
+
+class RequestBodyLimitMiddleware:
+    """Reject oversized requests while ASGI is receiving the body, before multipart parsing."""
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH"}:
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers") or [])
+        raw_length = headers.get(b"content-length")
+        if raw_length:
+            try:
+                if int(raw_length) > self.max_bytes:
+                    response = JSONResponse(
+                        status_code=413,
+                        content={"detail": "请求体超过允许大小"},
+                    )
+                    await response(scope, receive, send)
+                    return
+            except ValueError:
+                response = JSONResponse(
+                    status_code=400,
+                    content={"detail": "无效的 Content-Length"},
+                )
+                await response(scope, receive, send)
+                return
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    raise RequestBodyTooLarge()
+            return message
+
+        try:
+            await self.app(scope, limited_receive, send)
+        except RequestBodyTooLarge:
+            response = JSONResponse(
+                status_code=413,
+                content={"detail": "请求体超过允许大小"},
+            )
+            await response(scope, receive, send)
+
+
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
 
 
 def _recognition_dir(recognition_id: str) -> Path:
@@ -148,6 +208,14 @@ def _pdf_page_count(content: bytes, page_number: int) -> int:
             )
         if page_number < 0 or page_number >= document.page_count:
             raise HTTPException(status_code=422, detail="指定的 PDF 页码不存在")
+        page_rect = document.load_page(page_number).rect
+        estimated_width = ceil(page_rect.width * 200 / 72)
+        estimated_height = ceil(page_rect.height * 200 / 72)
+        if estimated_width * estimated_height > MAX_IMAGE_PIXELS:
+            raise HTTPException(
+                status_code=413,
+                detail=f"PDF 页面预计渲染后超过像素限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
+            )
         return document.page_count
     finally:
         document.close()
