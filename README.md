@@ -92,7 +92,7 @@ The API returns a recognition ID, candidate HouseSpec, warnings and URLs for the
 
 ## Upstream reference and attribution
 
-The initial image-recognition implementation vendors scripts/analyze.py and scripts/imgio.py from [ZWD11/house-plan-designer](https://github.com/ZWD11/house-plan-designer), pinned to commit dd5a61070ea0a251fb13a141cd9a282be36fd292. The upstream project declares an MIT License. The original license is retained at services/recognition/vendor/house_plan_designer/LICENSE.
+The image and CAD recognition implementation vendors scripts/analyze.py, scripts/imgio.py and scripts/cadvec.py from [ZWD11/house-plan-designer](https://github.com/ZWD11/house-plan-designer), pinned to commit dd5a61070ea0a251fb13a141cd9a282be36fd292. The upstream project declares an MIT License. The original license is retained at services/recognition/vendor/house_plan_designer/LICENSE.
 
 ## License
 
