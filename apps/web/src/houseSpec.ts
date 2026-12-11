@@ -16,6 +16,9 @@ export interface WallSpec {
   height?: number
   bearing?: boolean
   bearing_status?: 'color_heuristic' | 'thickness_guess' | 'unknown' | 'reviewed'
+  bearingFrom?: 'drawing' | 'inferred' | 'unknown'
+  status?: 'new' | 'existing'
+  flush?: 'N' | 'S' | 'E' | 'W' | 'C'
   openings?: OpeningSpec[]
 }
 
