@@ -7,7 +7,7 @@ import shutil
 import uuid
 from datetime import datetime, timezone
 from io import BytesIO
-from math import ceil
+from math import ceil, sqrt
 from pathlib import Path
 from typing import Any
 
@@ -230,14 +230,23 @@ def _render_pdf(
     try:
         page = document.load_page(page_number)
         page_rect = page.rect
-        estimated_width = ceil(page_rect.width * 200 / 72)
-        estimated_height = ceil(page_rect.height * 200 / 72)
+        page_area_points = max(1.0, page_rect.width * page_rect.height)
+        safe_dpi = min(200, int(72 * sqrt(MAX_IMAGE_PIXELS / page_area_points)))
+        if safe_dpi < 72:
+            raise HTTPException(
+                status_code=413,
+                detail=f"PDF 页面在 72 DPI 下仍超过像素限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
+            )
+        estimated_width = ceil(page_rect.width * safe_dpi / 72)
+        estimated_height = ceil(page_rect.height * safe_dpi / 72)
         if estimated_width * estimated_height > MAX_IMAGE_PIXELS:
             raise HTTPException(
                 status_code=413,
                 detail=f"PDF 页面预计渲染后超过像素限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
             )
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(200 / 72, 200 / 72), alpha=False)
+        pixmap = page.get_pixmap(
+            matrix=fitz.Matrix(safe_dpi / 72, safe_dpi / 72), alpha=False
+        )
         pixmap.save(str(destination))
         return pixmap.width, pixmap.height, page_count
     finally:
