@@ -8,7 +8,7 @@ const mode = ref<'white' | 'transparent'>('transparent')
 const viewer = ref<FloorplanViewer | null>(null)
 
 onMounted(() => {
-  if (host.value) viewer.value = new FloorplanViewer(host.value, demoHouse)
+  if (host.value) viewer.value = new FloorplanViewer(host.value, demoHouse, mode.value)
 })
 watch(mode, (value) => viewer.value?.setMode(value))
 onBeforeUnmount(() => viewer.value?.dispose())
