@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from .models import HouseSpec
 
 
@@ -205,7 +207,16 @@ def run_recognition(
             "missing_analysis_artifacts", "识别程序未生成完整的户型分析文件"
         ) from exc
 
-    house_spec = build_house_spec(draft, analysis, project_name)
+    if not draft.get("walls"):
+        raise RecognitionPipelineError(
+            "no_walls_detected", "没有识别到可用墙体，请上传更清晰的户型图。"
+        )
+    try:
+        house_spec = build_house_spec(draft, analysis, project_name)
+    except ValidationError as exc:
+        raise RecognitionPipelineError(
+            "invalid_geometry", f"识别结果未通过几何校验：{exc.errors()[:5]}"
+        ) from exc
     warnings = [
         "当前输出是户型结构初稿，必须经过人工核对后才能用于正式设计或施工。",
         "当前版本尚未自动识别房间文字，房间名称和房间边界需要后续补充。",
@@ -224,11 +235,6 @@ def run_recognition(
             warnings.append(
                 "图纸总宽与总深换算出的比例相差超过 2%，请检查外轮廓范围或尺寸标注。"
             )
-    if not house_spec.walls:
-        raise RecognitionPipelineError(
-            "no_walls_detected", "没有识别到可用墙体，请上传更清晰的户型图。"
-        )
-
     summary = {
         "wall_count": len(house_spec.walls),
         "opening_count": sum(len(wall.openings) for wall in house_spec.walls),
