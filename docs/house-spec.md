@@ -26,6 +26,6 @@ All dimensions and coordinates are millimetres. Coordinates are in the plan's XY
 }
 ```
 
-Opening `from` and `to` are distances from wall endpoint `a`, in millimetres. They must satisfy 0 <= from < to <= wall length. For windows, sill/head define the vertical opening; for doors, sill defaults to zero. Invalid or out-of-range openings are ignored by the renderer only after validation reports them; production ingestion must reject invalid geometry.
+Opening `from` and `to` are distances from wall endpoint `a`, measured along the wall segment in millimetres (not absolute world X/Y coordinates). They must satisfy 0 <= from < to <= wall length. For windows, sill/head define the vertical opening; for doors, sill defaults to zero. The backend schema rejects invalid or out-of-range openings; the viewer also applies defensive clamping so malformed demo data cannot create unbounded geometry.
 
 This is a deliberately small initial schema. A later schema migration will add bearing-wall confidence, room polygons/materials, floors, stairs, furniture, source image metadata and review annotations.
