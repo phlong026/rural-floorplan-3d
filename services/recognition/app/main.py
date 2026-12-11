@@ -7,6 +7,7 @@ import shutil
 import uuid
 from datetime import datetime, timezone
 from io import BytesIO
+from math import ceil
 from pathlib import Path
 from typing import Any
 
@@ -96,17 +97,23 @@ def _normalize_raster(content: bytes, destination: Path) -> tuple[int, int]:
         with Image.open(BytesIO(content)) as image:
             image.verify()
         with Image.open(BytesIO(content)) as image:
-            image = ImageOps.exif_transpose(image).convert("RGB")
+            image = ImageOps.exif_transpose(image)
             width, height = image.size
             if width * height > MAX_IMAGE_PIXELS:
                 raise HTTPException(
                     status_code=413,
                     detail=f"图片像素超过限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
                 )
-            image.save(destination, format="PNG", optimize=True)
+            normalized = image.convert("RGB")
+            try:
+                normalized.save(destination, format="PNG", optimize=True)
+            finally:
+                normalized.close()
             return width, height
     except HTTPException:
         raise
+    except Image.DecompressionBombError as exc:
+        raise HTTPException(status_code=413, detail="图片解压后的像素数量超过安全限制") from exc
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise HTTPException(status_code=415, detail="文件不是有效的 JPG、PNG 或 WebP 图片") from exc
 
@@ -127,12 +134,15 @@ def _render_pdf(
         if page_number < 0 or page_number >= document.page_count:
             raise HTTPException(status_code=422, detail="指定的 PDF 页码不存在")
         page = document.load_page(page_number)
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(200 / 72, 200 / 72), alpha=False)
-        if pixmap.width * pixmap.height > MAX_IMAGE_PIXELS:
+        page_rect = page.rect
+        estimated_width = ceil(page_rect.width * 200 / 72)
+        estimated_height = ceil(page_rect.height * 200 / 72)
+        if estimated_width * estimated_height > MAX_IMAGE_PIXELS:
             raise HTTPException(
                 status_code=413,
-                detail=f"PDF 页面渲染后超过像素限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
+                detail=f"PDF 页面预计渲染后超过像素限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
             )
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(200 / 72, 200 / 72), alpha=False)
         pixmap.save(str(destination))
         return pixmap.width, pixmap.height, document.page_count
     finally:
