@@ -209,12 +209,13 @@ def _pdf_page_count(content: bytes, page_number: int) -> int:
         if page_number < 0 or page_number >= document.page_count:
             raise HTTPException(status_code=422, detail="指定的 PDF 页码不存在")
         page_rect = document.load_page(page_number).rect
-        estimated_width = ceil(page_rect.width * 200 / 72)
-        estimated_height = ceil(page_rect.height * 200 / 72)
+        # CAD vector underlays use 80 DPI; raster fallback performs a separate 200 DPI check.
+        estimated_width = ceil(page_rect.width * 80 / 72)
+        estimated_height = ceil(page_rect.height * 80 / 72)
         if estimated_width * estimated_height > MAX_IMAGE_PIXELS:
             raise HTTPException(
                 status_code=413,
-                detail=f"PDF 页面预计渲染后超过像素限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
+                detail=f"PDF 页面在 80 DPI 下预计超过像素限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
             )
         return document.page_count
     finally:
