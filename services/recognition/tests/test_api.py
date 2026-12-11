@@ -61,3 +61,39 @@ def test_dxf_upload_does_not_require_pixel_scale(tmp_path, monkeypatch):
     assert result["source"]["input_kind"] == "dxf"
     assert result["recognition"]["wall_count"] == 1
     assert "overlay" in result["artifacts"]
+
+
+def test_request_body_limit_rejects_before_route_parsing():
+    from fastapi import FastAPI, Request
+    from app.main import RequestBodyLimitMiddleware
+
+    limited_app = FastAPI()
+
+    @limited_app.post("/upload")
+    async def receive_upload(request: Request):
+        body = await request.body()
+        return {"length": len(body)}
+
+    limited_app.add_middleware(RequestBodyLimitMiddleware, max_bytes=32)
+    limited_client = TestClient(limited_app)
+    response = limited_client.post("/upload", content=b"x" * 33)
+
+    assert response.status_code == 413
+
+
+def test_pdf_page_pixel_limit_is_checked_before_render(monkeypatch):
+    import fitz
+    import pytest
+    from fastapi import HTTPException
+    from app import main
+
+    document = fitz.open()
+    document.new_page(width=1000, height=1000)
+    payload = document.tobytes()
+    document.close()
+    monkeypatch.setattr(main, "MAX_IMAGE_PIXELS", 10000)
+
+    with pytest.raises(HTTPException) as error:
+        main._pdf_page_count(payload, 0)
+
+    assert error.value.status_code == 413
