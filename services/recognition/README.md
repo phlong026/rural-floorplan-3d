@@ -75,7 +75,8 @@ GET /api/v1/recognitions/{id}/house-spec
 
 - GET /api/v1/recognitions/{id}/artifacts/source
 - GET /api/v1/recognitions/{id}/artifacts/overlay
-- GET /api/v1/recognitions/{id}/artifacts/mask
+- GET /api/v1/recognitions/{id}/artifacts/mask（图片识别路线）
+- GET /api/v1/recognitions/{id}/artifacts/underlay（CAD 底图路线）
 
 ### 人工确认
 
@@ -117,4 +118,4 @@ pytest -q
 
 ## 上游来源与许可
 
-墙体图像识别复用了 ZWD11/house-plan-designer 的 scripts/analyze.py 与 scripts/imgio.py，固定来源提交为 dd5a61070ea0a251fb13a141cd9a282be36fd292。上游采用 MIT License，原始版权和许可文件保存在 vendor/house_plan_designer/LICENSE。本服务适配层为本项目代码。
+图像与 CAD 识别复用了 ZWD11/house-plan-designer 的 scripts/analyze.py、scripts/imgio.py 与 scripts/cadvec.py，固定来源提交为 dd5a61070ea0a251fb13a141cd9a282be36fd292。上游采用 MIT License，原始版权和许可文件保存在 vendor/house_plan_designer/LICENSE，来源清单见 vendor/house_plan_designer/README.md。本服务适配层为本项目代码。
