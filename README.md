@@ -41,7 +41,7 @@ Three.js geometry builder and interactive viewer
 ~~~text
 apps/web/                         Vue 3 + TypeScript + Three.js viewer
 services/recognition/app/          FastAPI API, HouseSpec validation and adapter
-services/recognition/vendor/       Pinned upstream OpenCV recognizer
+services/recognition/vendor/       Pinned upstream OpenCV and CAD recognizers
 services/recognition/tests/        Backend tests, including synthetic image E2E
 docs/                              Architecture and HouseSpec contract
 ~~~
@@ -80,7 +80,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/recognitions \\
   -F "total_width_mm=12000"
 ~~~
 
-The API returns a recognition ID, candidate HouseSpec, warnings and URLs for the original image, recognition overlay and wall mask. See services/recognition/README.md for the full API contract.
+The API returns a recognition ID, candidate HouseSpec, warnings and artifact URLs. Image recognition provides a wall mask; CAD recognition provides its vector underlay. See services/recognition/README.md for the full API contract.
 
 ## Roadmap
 
