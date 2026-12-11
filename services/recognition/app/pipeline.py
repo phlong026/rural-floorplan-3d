@@ -369,6 +369,10 @@ def run_cad_recognition(
         warnings.append(
             "图纸没有可靠比例或尺寸数字，识别程序按常见墙厚估算比例；请补充已知尺寸后重新识别。"
         )
+    if drawing_path.suffix.lower() == ".dxf":
+        warnings.append(
+            "DXF 实际尺寸依赖文件中的 INSUNITS 单位设置；请用已知墙长核对模型比例，单位缺失的文件可能按毫米默认解释。"
+        )
     conflicts = cli_summary.get("dim_conflicts") or []
     if conflicts:
         warnings.append(f"图纸尺寸标注存在 {len(conflicts)} 处矛盾，需要逐项核对。")
