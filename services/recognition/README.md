@@ -14,6 +14,17 @@
 - 提供识别结果查询、HouseSpec 查询和人工确认接口。
 - 对上传大小、图片像素、PDF 页数、几何范围和开口位置做基础限制。
 
+## 墙体识别回归评估
+
+当有一份经过人工审核的 HouseSpec 作为标准答案时，可以比较算法输出的墙体召回率、准确率、F1、墙中线偏移和墙厚误差：
+
+```bash
+cd services/recognition
+PYTHONPATH=. python tools/benchmark_walls.py expected.json actual.json --out benchmark-report.json
+```
+
+建议先积累 10–20 张经过人工审核的乡墅户型图作为回归集，再调整识别参数。每次改动都要比较 recall / precision / F1 和几何误差，避免某一类图纸改善却导致其他图纸退化。这个指标用于算法回归，不是结构安全或施工验收结论。
+
 ## 当前限制（必须明确）
 
 1. 图片路线必须提供至少一个尺寸依据：户型总宽、总深或 mm/像素比例。当前图片路线还不能可靠地自动读取所有尺寸数字。未提供比例时 API 返回 scale_required，不会静默猜测建筑尺寸。CAD 矢量 PDF 会尝试读取尺寸标注，DXF 会读取文件单位；读不到可靠比例时可能按常见墙厚估算，并在 warnings 中明确标记。
