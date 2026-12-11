@@ -2,114 +2,98 @@
 
 AI-powered floor-plan recognition and interactive Three.js 3D visualization for rural villa design.
 
-乡墅户型图智能识别与三维展示系统。用户上传户型平面图后，系统逐步实现墙体、门窗、房间识别，转换为统一的 HouseSpec 数据，再生成可旋转、缩放、平移和切换透明度的 Three.js 三维户型模型。
+乡墅户型图智能识别与三维展示系统。用户上传户型平面图后，识别服务提取墙体和开口候选，转换为统一的 HouseSpec 数据，再由 Three.js 生成可旋转、缩放、平移和切换透明度的三维户型模型。
 
-## Project goals
+## Current implementation
 
-1. **Recognize** floor-plan images and technical drawings.
-2. **Normalize** recognition results into a stable, versioned HouseSpec schema.
-3. **Visualize** the plan as an interactive 3D model with transparent-shell and white-model modes.
-4. **Review** uncertain geometry instead of silently inventing dimensions or structural facts.
-5. **Integrate** the standalone viewer into the rural-villa design platform after the POC is validated.
+- **Recognition backend:** FastAPI + OpenCV for images; CAD vector PDF and DXF parsing via the vendored CAD geometry pipeline.
+- **Geometry contract:** versioned HouseSpec v1 with millimetre coordinates.
+- **3D viewer:** Vue 3 + TypeScript + Vite + Three.js; white model and transparent shell modes.
+- **Review:** recognition results remain in needs_review until a corrected HouseSpec is submitted.
+- **Tests:** backend schema/API tests and web production build in GitHub Actions.
 
-## MVP scope
-
-### Phase 1 — 3D viewer POC
-
-- Load a HouseSpec JSON document.
-- Generate walls from millimetre-based centerline geometry and wall thickness.
-- Respect door/window opening ranges and sill/head heights.
-- Generate a base floor slab and optional room labels.
-- Three.js renderer with transparent canvas background.
-- White-model and transparent-shell display modes.
-- Orbit, pan, zoom, reset camera, and responsive resizing.
-- Demo HouseSpec fixture and browser build checks.
-
-### Phase 2 — floor-plan recognition
-
-- Evaluate and adapt the OpenCV recognition pipeline from [ZWD11/house-plan-designer](https://github.com/ZWD11/house-plan-designer).
-- Support PNG/JPG first; add scanned PDF and vector PDF/DXF routes after the image path is validated.
-- Extract wall candidates, dimensions, openings, and scale.
-- Add confidence scores, overlays, and a human correction step.
-- Never treat uncertain load-bearing-wall classification or guessed dimensions as verified facts.
-
-### Phase 3 — rural-villa workflows
-
-- Multi-floor alignment and stair connections.
-- Furniture placement and room semantics.
-- Roof and exterior-envelope inputs.
-- Material presets, lighting, and presentation exports.
-- Embed the viewer in the existing platform through a web view or H5 route.
+The image recognizer requires at least one known scale input (total width, total depth, or mm per pixel). Vector PDF attempts dimension-label parsing and DXF reads drawing units; unreliable or inferred scales are marked for review. Room-name OCR improvements and multi-floor semantic reconstruction remain future work.
 
 ## Architecture
 
-```text
-apps/
-  web/                 Vue 3 + TypeScript + Vite + Three.js viewer
-services/
-  recognition/         Python + OpenCV recognition API (incremental)
-packages/
-  house-spec/          Shared HouseSpec schema and validation (planned extraction)
-docs/
-  architecture.md
-  house-spec.md
-```
+~~~text
+Input image / scanned PDF / vector PDF / DXF
+       |
+       v
+FastAPI upload and format routing
+       |
+       +--> OpenCV raster wall/opening candidate extraction
+       |
+       +--> CAD vector geometry and dimension parsing
+       |
+       v
+HouseSpec v1 + source overlay + review warnings
+       |
+       v
+Human correction / confirmation
+       |
+       v
+Three.js geometry builder and interactive viewer
+~~~
 
-Data flow:
+## Repository layout
 
-```text
-Floor-plan image / PDF / DXF
-          |
-          v
-Recognition and scale estimation
-          |
-          v
-Human review of uncertain geometry
-          |
-          v
-Versioned HouseSpec JSON (millimetres)
-          |
-          v
-Three.js geometry builder
-          |
-          v
-Interactive 3D viewer
-```
+~~~text
+apps/web/                         Vue 3 + TypeScript + Three.js viewer
+services/recognition/app/          FastAPI API, HouseSpec validation and adapter
+services/recognition/vendor/       Pinned upstream OpenCV and CAD recognizers
+services/recognition/tests/        Backend tests, including synthetic image E2E
+docs/                              Architecture and HouseSpec contract
+~~~
 
-## Current implementation status
+## Run locally
 
-This repository starts as a clean, independent project. The first milestone is a small, maintainable 3D viewer—not a fork of the full house-plan editor.
+### Recognition backend
 
-The upstream `house-plan-designer` repository contains useful OpenCV scripts, HouseSpec documentation, and a bundled HTML designer. Its README states that the original TypeScript/Vite/Three.js designer source is maintained outside that repository. We will therefore reuse and adapt the recognition/data-contract ideas, and build an independently maintainable viewer unless the original source becomes available with suitable reuse permission.
+Requires Python 3.11.
 
-## Development
+~~~bash
+cd services/recognition
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+~~~
 
-The web app lives in `apps/web`:
+API docs: http://127.0.0.1:8000/docs
 
-```bash
+### Three.js viewer
+
+~~~bash
 cd apps/web
 npm install
 npm run dev
 npm run typecheck
 npm run build
-```
+~~~
 
-The recognition service setup and API contract are documented in `services/recognition/README.md`.
+## Recognition API quick start
 
-## Engineering principles
+~~~bash
+curl -X POST http://127.0.0.1:8000/api/v1/recognitions \\
+  -F "file=@villa-floorplan.png" \\
+  -F "total_width_mm=12000"
+~~~
 
-- Millimetres are the source-of-truth unit in HouseSpec.
-- Keep recognition, schema validation, geometry generation, and rendering separate.
-- Preserve the original input image and recognition overlay for traceability.
-- Record confidence and review status for inferred geometry.
-- Avoid silent dimension guessing; request a known measurement or mark the scale as estimated.
-- Keep the viewer lightweight and usable on desktop and mobile browsers.
-- Add automated checks for schema parsing, geometry generation, and production builds.
+The API returns a recognition ID, candidate HouseSpec, warnings and artifact URLs. Image recognition provides a wall mask; CAD recognition provides its vector underlay. See services/recognition/README.md for the full API contract.
+
+## Roadmap
+
+1. Improve image scale estimation, dimension-label OCR and room-name recognition.
+2. Build regression fixtures for varied CAD layers, complex vector PDFs and DXF unit settings.
+3. Add polygonal room boundaries, floor alignment, stairs and multi-storey villa support.
+4. Add furniture, roof, exterior envelope and presentation materials.
+5. Integrate the viewer into the existing rural-villa platform after the POC is validated.
 
 ## Upstream reference and attribution
 
-The initial recognition research references [ZWD11/house-plan-designer](https://github.com/ZWD11/house-plan-designer), which declares an MIT License. Any source files copied or adapted from that project must retain the required copyright and license notices, and their provenance must be documented.
+The image and CAD recognition implementation vendors scripts/analyze.py, scripts/imgio.py and scripts/cadvec.py from [ZWD11/house-plan-designer](https://github.com/ZWD11/house-plan-designer), pinned to commit dd5a61070ea0a251fb13a141cd9a282be36fd292. The upstream project declares an MIT License. The original license is retained at services/recognition/vendor/house_plan_designer/LICENSE.
 
 ## License
 
-This project is released under the MIT License. See [LICENSE](LICENSE).
+This project is released under the MIT License. See LICENSE.
