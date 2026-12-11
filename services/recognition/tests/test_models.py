@@ -59,3 +59,11 @@ def test_house_spec_rejects_opening_above_floor_height():
     payload["walls"][0]["openings"][0]["head"] = 3200
     with pytest.raises(ValidationError):
         HouseSpec.model_validate(payload)
+
+
+def test_house_spec_rejects_reversed_opening_interval():
+    payload = valid_spec()
+    payload["walls"][0]["openings"][0]["from"] = 3000
+    payload["walls"][0]["openings"][0]["to"] = 1000
+    with pytest.raises(ValidationError):
+        HouseSpec.model_validate(payload)
