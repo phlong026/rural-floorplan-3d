@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import uuid
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import fitz
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from .models import ConfirmRequest
+from .pipeline import RecognitionPipelineError, run_recognition
+
+
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+DATA_ROOT = Path(os.getenv("RECOGNITION_DATA_DIR", SERVICE_ROOT / "data"))
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024)))
+MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "24000000"))
+MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "20"))
+ALLOWED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
+DATA_ROOT.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(
+    title="Rural Floorplan Recognition API",
+    version="0.1.0",
+    description="乡墅户型图识别服务：图纸预处理、墙体候选提取、HouseSpec 标准化与人工确认。",
+)
+
+cors_origins = [
+    value.strip()
+    for value in os.getenv("CORS_ALLOW_ORIGINS", "http://localhost:5173").split(",")
+    if value.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+def _recognition_dir(recognition_id: str) -> Path:
+    try:
+        safe_id = str(uuid.UUID(recognition_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="识别任务不存在") from exc
+    directory = DATA_ROOT / safe_id
+    if not directory.is_dir():
+        raise HTTPException(status_code=404, detail="识别任务不存在")
+    return directory
+
+
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    temporary.replace(path)
+
+
+def _validate_scale(
+    total_width_mm: float | None,
+    total_height_mm: float | None,
+    scale_mm_per_px: float | None,
+) -> None:
+    if not any(
+        value is not None
+        for value in (total_width_mm, total_height_mm, scale_mm_per_px)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "scale_required",
+                "message": "请补充户型总宽、总深或已知 mm/像素比例中的至少一项。没有尺寸的自动比例识别尚未接入。",
+            },
+        )
+    if total_width_mm is not None and not 1000 <= total_width_mm <= 100000:
+        raise HTTPException(status_code=422, detail="总宽必须在 1000 至 100000 mm 之间")
+    if total_height_mm is not None and not 1000 <= total_height_mm <= 100000:
+        raise HTTPException(status_code=422, detail="总深必须在 1000 至 100000 mm 之间")
+    if scale_mm_per_px is not None and not 0.1 <= scale_mm_per_px <= 100:
+        raise HTTPException(status_code=422, detail="mm/像素比例必须在 0.1 至 100 之间")
+
+
+def _normalize_raster(content: bytes, destination: Path) -> tuple[int, int]:
+    try:
+        with Image.open(BytesIO(content)) as image:
+            image.verify()
+        with Image.open(BytesIO(content)) as image:
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            width, height = image.size
+            if width * height > MAX_IMAGE_PIXELS:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"图片像素超过限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
+                )
+            image.save(destination, format="PNG", optimize=True)
+            return width, height
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=415, detail="文件不是有效的 JPG、PNG 或 WebP 图片") from exc
+
+
+def _render_pdf(
+    content: bytes, destination: Path, page_number: int
+) -> tuple[int, int, int]:
+    try:
+        document = fitz.open(stream=content, filetype="pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=415, detail="无法读取 PDF 文件") from exc
+    try:
+        if document.page_count < 1 or document.page_count > MAX_PDF_PAGES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"PDF 页数必须在 1 至 {MAX_PDF_PAGES} 页之间",
+            )
+        if page_number < 0 or page_number >= document.page_count:
+            raise HTTPException(status_code=422, detail="指定的 PDF 页码不存在")
+        page = document.load_page(page_number)
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(200 / 72, 200 / 72), alpha=False)
+        if pixmap.width * pixmap.height > MAX_IMAGE_PIXELS:
+            raise HTTPException(
+                status_code=413,
+                detail=f"PDF 页面渲染后超过像素限制（最多 {MAX_IMAGE_PIXELS:,} 像素）",
+            )
+        pixmap.save(str(destination))
+        return pixmap.width, pixmap.height, document.page_count
+    finally:
+        document.close()
+
+
+@app.get("/healthz")
+def health() -> dict[str, str]:
+    return {"status": "ok", "service": "recognition", "version": app.version}
+
+
+@app.post("/api/v1/recognitions", status_code=201)
+async def create_recognition(
+    file: UploadFile = File(...),
+    total_width_mm: float | None = Form(default=None),
+    total_height_mm: float | None = Form(default=None),
+    scale_mm_per_px: float | None = Form(default=None),
+    page_number: int = Form(default=0),
+) -> dict[str, Any]:
+    _validate_scale(total_width_mm, total_height_mm, scale_mm_per_px)
+    filename = Path(file.filename or "floorplan").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in ALLOWED_SUFFIXES:
+        raise HTTPException(
+            status_code=415,
+            detail="当前支持 JPG、PNG、WebP 和 PDF；DXF 矢量识别将在后续版本接入。",
+        )
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件大小超过限制（最多 {MAX_UPLOAD_BYTES // (1024 * 1024)} MB）",
+        )
+    if not content:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+
+    recognition_id = str(uuid.uuid4())
+    directory = DATA_ROOT / recognition_id
+    directory.mkdir(parents=True, exist_ok=False)
+    source_path = directory / f"source{suffix}"
+    normalized_path = directory / "input.png"
+    source_path.write_bytes(content)
+
+    try:
+        if suffix == ".pdf":
+            width, height, page_count = _render_pdf(
+                content, normalized_path, page_number
+            )
+            mime_type = "application/pdf"
+        else:
+            width, height = _normalize_raster(content, normalized_path)
+            page_count = None
+            mime_type = file.content_type or "image/*"
+
+        project_name = Path(filename).stem[:100] or "未命名户型"
+        output_dir = directory / "analysis"
+        house_spec, summary, warnings = await asyncio.to_thread(
+            run_recognition,
+            normalized_path,
+            output_dir,
+            project_name,
+            total_width_mm,
+            total_height_mm,
+            scale_mm_per_px,
+        )
+
+        result: dict[str, Any] = {
+            "id": recognition_id,
+            "status": "needs_review",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "source": {
+                "filename": filename,
+                "mime_type": mime_type,
+                "width_px": width,
+                "height_px": height,
+                "pdf_page_number": page_number if suffix == ".pdf" else None,
+                "pdf_page_count": page_count,
+            },
+            "recognition": summary,
+            "warnings": warnings,
+            "house_spec": house_spec.model_dump(
+                mode="json", by_alias=True, exclude_none=True
+            ),
+            "artifacts": {
+                "source": f"/api/v1/recognitions/{recognition_id}/artifacts/source",
+                "overlay": f"/api/v1/recognitions/{recognition_id}/artifacts/overlay",
+                "mask": f"/api/v1/recognitions/{recognition_id}/artifacts/mask",
+            },
+        }
+        _write_json(directory / "result.json", result)
+        return result
+    except RecognitionPipelineError as exc:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise HTTPException(
+            status_code=422,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    except Exception:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+
+
+@app.get("/api/v1/recognitions/{recognition_id}")
+def get_recognition(recognition_id: str) -> dict[str, Any]:
+    directory = _recognition_dir(recognition_id)
+    result_path = directory / "result.json"
+    if not result_path.is_file():
+        raise HTTPException(status_code=404, detail="识别任务结果不存在")
+    return json.loads(result_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/v1/recognitions/{recognition_id}/house-spec")
+def get_house_spec(recognition_id: str) -> dict[str, Any]:
+    result = get_recognition(recognition_id)
+    return result["house_spec"]
+
+
+@app.post("/api/v1/recognitions/{recognition_id}/confirm")
+def confirm_recognition(
+    recognition_id: str, payload: ConfirmRequest
+) -> dict[str, Any]:
+    directory = _recognition_dir(recognition_id)
+    result_path = directory / "result.json"
+    if not result_path.is_file():
+        raise HTTPException(status_code=404, detail="识别任务结果不存在")
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    result["house_spec"] = payload.house_spec.model_dump(
+        mode="json", by_alias=True, exclude_none=True
+    )
+    result["status"] = "confirmed"
+    result["review"] = {
+        "status": "confirmed",
+        "confirmed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _write_json(result_path, result)
+    return result
+
+
+@app.get("/api/v1/recognitions/{recognition_id}/artifacts/{artifact_name}")
+def get_artifact(recognition_id: str, artifact_name: str) -> FileResponse:
+    directory = _recognition_dir(recognition_id)
+    artifact_map = {
+        "source": (next(iter(sorted(directory.glob("source.*"))), None), None),
+        "overlay": (directory / "analysis" / "analysis.png", "image/png"),
+        "mask": (directory / "analysis" / "mask.png", "image/png"),
+    }
+    if artifact_name not in artifact_map:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    path, media_type = artifact_map[artifact_name]
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return FileResponse(path, media_type=media_type, filename=path.name)
