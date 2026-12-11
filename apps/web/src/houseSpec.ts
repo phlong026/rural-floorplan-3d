@@ -5,6 +5,7 @@ export interface OpeningSpec {
   to: number
   sill?: number
   head?: number
+  confidence?: 'heuristic' | 'reviewed' | 'unknown'
 }
 
 export interface WallSpec {
@@ -13,6 +14,8 @@ export interface WallSpec {
   b: [number, number]
   thickness: number
   height?: number
+  bearing?: boolean
+  bearing_status?: 'color_heuristic' | 'thickness_guess' | 'unknown' | 'reviewed'
   openings?: OpeningSpec[]
 }
 
@@ -20,6 +23,7 @@ export interface RoomSpec {
   id: string
   name: string
   at: [number, number]
+  area?: number
 }
 
 export interface HouseSpec {
