@@ -18,7 +18,11 @@ from fastapi.responses import FileResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .models import ConfirmRequest
-from .pipeline import RecognitionPipelineError, run_recognition
+from .pipeline import (
+    RecognitionPipelineError,
+    run_cad_recognition,
+    run_recognition,
+)
 
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -26,13 +30,13 @@ DATA_ROOT = Path(os.getenv("RECOGNITION_DATA_DIR", SERVICE_ROOT / "data"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024)))
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "24000000"))
 MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "20"))
-ALLOWED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".pdf"}
+ALLOWED_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".pdf", ".dxf"}
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(
     title="Rural Floorplan Recognition API",
-    version="0.1.0",
-    description="乡墅户型图识别服务：图纸预处理、墙体候选提取、HouseSpec 标准化与人工确认。",
+    version="0.2.0",
+    description="乡墅户型图识别服务：图片 / PDF / DXF 预处理、墙体候选提取、HouseSpec 标准化与人工确认。",
 )
 
 cors_origins = [
@@ -68,7 +72,7 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
-def _validate_scale(
+def _validate_raster_scale(
     total_width_mm: float | None,
     total_height_mm: float | None,
     scale_mm_per_px: float | None,
@@ -81,7 +85,7 @@ def _validate_scale(
             status_code=422,
             detail={
                 "code": "scale_required",
-                "message": "请补充户型总宽、总深或已知 mm/像素比例中的至少一项。没有尺寸的自动比例识别尚未接入。",
+                "message": "图片识别当前需要户型总宽、总深或已知 mm/像素比例中的至少一项。CAD 矢量图可尝试自动读取尺寸标注。",
             },
         )
     if total_width_mm is not None and not 1000 <= total_width_mm <= 100000:
@@ -90,6 +94,19 @@ def _validate_scale(
         raise HTTPException(status_code=422, detail="总深必须在 1000 至 100000 mm 之间")
     if scale_mm_per_px is not None and not 0.1 <= scale_mm_per_px <= 100:
         raise HTTPException(status_code=422, detail="mm/像素比例必须在 0.1 至 100 之间")
+
+
+def _validate_cad_scale(
+    total_width_mm: float | None,
+    total_height_mm: float | None,
+    scale_mm_per_unit: float | None,
+) -> None:
+    if total_width_mm is not None and not 1000 <= total_width_mm <= 100000:
+        raise HTTPException(status_code=422, detail="总宽必须在 1000 至 100000 mm 之间")
+    if total_height_mm is not None and not 1000 <= total_height_mm <= 100000:
+        raise HTTPException(status_code=422, detail="总深必须在 1000 至 100000 mm 之间")
+    if scale_mm_per_unit is not None and not 0.01 <= scale_mm_per_unit <= 1000:
+        raise HTTPException(status_code=422, detail="CAD 单位换算比例必须在 0.01 至 1000 mm/单位之间")
 
 
 def _normalize_raster(content: bytes, destination: Path) -> tuple[int, int]:
@@ -118,9 +135,7 @@ def _normalize_raster(content: bytes, destination: Path) -> tuple[int, int]:
         raise HTTPException(status_code=415, detail="文件不是有效的 JPG、PNG 或 WebP 图片") from exc
 
 
-def _render_pdf(
-    content: bytes, destination: Path, page_number: int
-) -> tuple[int, int, int]:
+def _pdf_page_count(content: bytes, page_number: int) -> int:
     try:
         document = fitz.open(stream=content, filetype="pdf")
     except Exception as exc:
@@ -133,6 +148,17 @@ def _render_pdf(
             )
         if page_number < 0 or page_number >= document.page_count:
             raise HTTPException(status_code=422, detail="指定的 PDF 页码不存在")
+        return document.page_count
+    finally:
+        document.close()
+
+
+def _render_pdf(
+    content: bytes, destination: Path, page_number: int
+) -> tuple[int, int, int]:
+    page_count = _pdf_page_count(content, page_number)
+    document = fitz.open(stream=content, filetype="pdf")
+    try:
         page = document.load_page(page_number)
         page_rect = page.rect
         estimated_width = ceil(page_rect.width * 200 / 72)
@@ -144,7 +170,7 @@ def _render_pdf(
             )
         pixmap = page.get_pixmap(matrix=fitz.Matrix(200 / 72, 200 / 72), alpha=False)
         pixmap.save(str(destination))
-        return pixmap.width, pixmap.height, document.page_count
+        return pixmap.width, pixmap.height, page_count
     finally:
         document.close()
 
@@ -160,15 +186,15 @@ async def create_recognition(
     total_width_mm: float | None = Form(default=None),
     total_height_mm: float | None = Form(default=None),
     scale_mm_per_px: float | None = Form(default=None),
+    scale_mm_per_unit: float | None = Form(default=None),
     page_number: int = Form(default=0),
 ) -> dict[str, Any]:
-    _validate_scale(total_width_mm, total_height_mm, scale_mm_per_px)
     filename = Path(file.filename or "floorplan").name
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED_SUFFIXES:
         raise HTTPException(
             status_code=415,
-            detail="当前支持 JPG、PNG、WebP 和 PDF；DXF 矢量识别将在后续版本接入。",
+            detail="当前支持 JPG、PNG、WebP、PDF 和 DXF 文件。",
         )
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
@@ -179,35 +205,94 @@ async def create_recognition(
     if not content:
         raise HTTPException(status_code=400, detail="上传文件为空")
 
+    if suffix in {".jpg", ".jpeg", ".png", ".webp"}:
+        _validate_raster_scale(total_width_mm, total_height_mm, scale_mm_per_px)
+    else:
+        _validate_cad_scale(total_width_mm, total_height_mm, scale_mm_per_unit)
+
     recognition_id = str(uuid.uuid4())
     directory = DATA_ROOT / recognition_id
     directory.mkdir(parents=True, exist_ok=False)
     source_path = directory / f"source{suffix}"
     normalized_path = directory / "input.png"
     source_path.write_bytes(content)
+    output_dir = directory / "analysis"
 
     try:
-        if suffix == ".pdf":
-            width, height, page_count = _render_pdf(
-                content, normalized_path, page_number
-            )
-            mime_type = "application/pdf"
-        else:
-            width, height = _normalize_raster(content, normalized_path)
-            page_count = None
-            mime_type = file.content_type or "image/*"
-
         project_name = Path(filename).stem[:100] or "未命名户型"
-        output_dir = directory / "analysis"
-        house_spec, summary, warnings = await asyncio.to_thread(
-            run_recognition,
-            normalized_path,
-            output_dir,
-            project_name,
-            total_width_mm,
-            total_height_mm,
-            scale_mm_per_px,
-        )
+        page_count = None
+        width = None
+        height = None
+        input_kind = suffix.lstrip(".")
+        warnings: list[str]
+
+        if suffix == ".dxf":
+            mime_type = "application/dxf"
+            house_spec, summary, warnings = await asyncio.to_thread(
+                run_cad_recognition,
+                source_path,
+                output_dir,
+                project_name,
+                page_number,
+                total_width_mm,
+                total_height_mm,
+                scale_mm_per_unit,
+            )
+            input_kind = "dxf"
+        elif suffix == ".pdf":
+            mime_type = "application/pdf"
+            page_count = _pdf_page_count(content, page_number)
+            try:
+                house_spec, summary, warnings = await asyncio.to_thread(
+                    run_cad_recognition,
+                    source_path,
+                    output_dir,
+                    project_name,
+                    page_number,
+                    total_width_mm,
+                    total_height_mm,
+                    scale_mm_per_unit,
+                )
+                input_kind = "vector_pdf"
+            except RecognitionPipelineError as cad_error:
+                if cad_error.code not in {"cad_recognition_failed", "no_cad_walls_detected"}:
+                    raise
+                shutil.rmtree(output_dir, ignore_errors=True)
+                _validate_raster_scale(total_width_mm, total_height_mm, scale_mm_per_px)
+                width, height, page_count = _render_pdf(content, normalized_path, page_number)
+                house_spec, summary, warnings = await asyncio.to_thread(
+                    run_recognition,
+                    normalized_path,
+                    output_dir,
+                    project_name,
+                    total_width_mm,
+                    total_height_mm,
+                    scale_mm_per_px,
+                )
+                warnings.append("该 PDF 未能按 CAD 矢量图元完整解析，已回退为图片识别路线。")
+                input_kind = "rasterized_pdf"
+        else:
+            mime_type = file.content_type or "image/*"
+            width, height = _normalize_raster(content, normalized_path)
+            house_spec, summary, warnings = await asyncio.to_thread(
+                run_recognition,
+                normalized_path,
+                output_dir,
+                project_name,
+                total_width_mm,
+                total_height_mm,
+                scale_mm_per_px,
+            )
+            input_kind = "raster_image"
+
+        artifact_urls = {
+            "source": f"/api/v1/recognitions/{recognition_id}/artifacts/source",
+            "overlay": f"/api/v1/recognitions/{recognition_id}/artifacts/overlay",
+        }
+        if (output_dir / "mask.png").is_file():
+            artifact_urls["mask"] = f"/api/v1/recognitions/{recognition_id}/artifacts/mask"
+        if (output_dir / "underlay.png").is_file():
+            artifact_urls["underlay"] = f"/api/v1/recognitions/{recognition_id}/artifacts/underlay"
 
         result: dict[str, Any] = {
             "id": recognition_id,
@@ -216,6 +301,7 @@ async def create_recognition(
             "source": {
                 "filename": filename,
                 "mime_type": mime_type,
+                "input_kind": input_kind,
                 "width_px": width,
                 "height_px": height,
                 "pdf_page_number": page_number if suffix == ".pdf" else None,
@@ -226,14 +312,13 @@ async def create_recognition(
             "house_spec": house_spec.model_dump(
                 mode="json", by_alias=True, exclude_none=True
             ),
-            "artifacts": {
-                "source": f"/api/v1/recognitions/{recognition_id}/artifacts/source",
-                "overlay": f"/api/v1/recognitions/{recognition_id}/artifacts/overlay",
-                "mask": f"/api/v1/recognitions/{recognition_id}/artifacts/mask",
-            },
+            "artifacts": artifact_urls,
         }
         _write_json(directory / "result.json", result)
         return result
+    except HTTPException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
     except RecognitionPipelineError as exc:
         shutil.rmtree(directory, ignore_errors=True)
         raise HTTPException(
@@ -288,6 +373,7 @@ def get_artifact(recognition_id: str, artifact_name: str) -> FileResponse:
         "source": (next(iter(sorted(directory.glob("source.*"))), None), None),
         "overlay": (directory / "analysis" / "analysis.png", "image/png"),
         "mask": (directory / "analysis" / "mask.png", "image/png"),
+        "underlay": (directory / "analysis" / "underlay.png", "image/png"),
     }
     if artifact_name not in artifact_map:
         raise HTTPException(status_code=404, detail="文件不存在")
