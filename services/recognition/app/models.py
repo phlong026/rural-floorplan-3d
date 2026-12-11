@@ -19,6 +19,8 @@ class OpeningSpec(BaseModel):
 
     @model_validator(mode="after")
     def validate_vertical_range(self) -> "OpeningSpec":
+        if self.end_mm <= self.start_mm:
+            raise ValueError("opening end must be greater than opening start")
         if self.head <= self.sill:
             raise ValueError("opening head must be higher than sill")
         return self
