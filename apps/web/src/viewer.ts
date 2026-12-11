@@ -6,6 +6,29 @@ type DisplayMode = 'white' | 'transparent'
 
 const MM = 0.001
 
+function disposeObjectResources(root: THREE.Object3D) {
+  const geometries = new Set<THREE.BufferGeometry>()
+  const materials = new Set<THREE.Material>()
+  const textures = new Set<THREE.Texture>()
+
+  root.traverse((object) => {
+    if (object instanceof THREE.Mesh) {
+      geometries.add(object.geometry)
+      const meshMaterials = Array.isArray(object.material) ? object.material : [object.material]
+      meshMaterials.forEach((material) => materials.add(material))
+    }
+    if (object instanceof THREE.Sprite) {
+      const material = object.material
+      if (material.map) textures.add(material.map)
+      materials.add(material)
+    }
+  })
+
+  geometries.forEach((geometry) => geometry.dispose())
+  textures.forEach((texture) => texture.dispose())
+  materials.forEach((material) => material.dispose())
+}
+
 function wallMeshes(wall: WallSpec, defaultHeight: number, material: THREE.Material) {
   const dx = wall.b[0] - wall.a[0]
   const dz = wall.b[1] - wall.a[1]
@@ -13,9 +36,13 @@ function wallMeshes(wall: WallSpec, defaultHeight: number, material: THREE.Mater
   if (length <= 0) return []
   const angle = Math.atan2(dz, dx)
   const openings = [...(wall.openings ?? [])]
-    .filter((o) => Number.isFinite(o.from) && Number.isFinite(o.to) && o.to > o.from)
-    .map((o) => ({ ...o, from: Math.max(0, Math.min(length, o.from)), to: Math.max(0, Math.min(length, o.to)) }))
-    .filter((o) => o.to > o.from)
+    .filter((opening) => Number.isFinite(opening.from) && Number.isFinite(opening.to) && opening.to > opening.from)
+    .map((opening) => ({
+      ...opening,
+      from: Math.max(0, Math.min(length, opening.from)),
+      to: Math.max(0, Math.min(length, opening.to)),
+    }))
+    .filter((opening) => opening.to > opening.from)
     .sort((a, b) => a.from - b.from)
 
   const meshes: THREE.Mesh[] = []
@@ -56,10 +83,13 @@ export class FloorplanViewer {
   private controls: OrbitControls
   private frame = 0
   private resizeObserver: ResizeObserver
-  private wallMaterials: THREE.MeshStandardMaterial[] = []
   private disposed = false
 
-  constructor(private host: HTMLElement, private spec: HouseSpec) {
+  constructor(
+    private host: HTMLElement,
+    private spec: HouseSpec,
+    initialMode: DisplayMode = 'white',
+  ) {
     this.scene.background = null
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
@@ -88,7 +118,7 @@ export class FloorplanViewer {
     grid.position.y = -0.015
     this.scene.add(grid)
 
-    this.buildModel('white')
+    this.buildModel(initialMode)
     this.resizeObserver = new ResizeObserver(() => this.resize())
     this.resizeObserver.observe(host)
     this.resize()
@@ -96,19 +126,15 @@ export class FloorplanViewer {
   }
 
   private buildModel(mode: DisplayMode) {
-    this.wallMaterials.forEach((m) => m.dispose())
-    this.wallMaterials = []
     const old = this.scene.getObjectByName('floorplan-model')
     if (old) {
       this.scene.remove(old)
-      old.traverse((o) => {
-        if (o instanceof THREE.Mesh) o.geometry.dispose()
-      })
+      disposeObjectResources(old)
     }
 
     const root = new THREE.Group()
     root.name = 'floorplan-model'
-    const wallMat = new THREE.MeshStandardMaterial({
+    const wallMaterial = new THREE.MeshStandardMaterial({
       color: mode === 'white' ? 0xe8e9e7 : 0xddeeff,
       roughness: 0.82,
       transparent: mode === 'transparent',
@@ -116,23 +142,25 @@ export class FloorplanViewer {
       depthWrite: mode !== 'transparent',
       side: THREE.DoubleSide,
     })
-    this.wallMaterials.push(wallMat)
 
     for (const wall of this.spec.walls) {
-      for (const mesh of wallMeshes(wall, this.spec.height, wallMat)) root.add(mesh)
+      for (const mesh of wallMeshes(wall, this.spec.height, wallMaterial)) root.add(mesh)
     }
 
-    const width = Math.max(1, ...this.spec.walls.map((w) => Math.max(w.a[0], w.b[0]))) * MM
-    const depth = Math.max(1, ...this.spec.walls.map((w) => Math.max(w.a[1], w.b[1]))) * MM
+    const minX = Math.min(0, ...this.spec.walls.flatMap((wall) => [wall.a[0], wall.b[0]])) * MM
+    const maxX = Math.max(1, ...this.spec.walls.flatMap((wall) => [wall.a[0], wall.b[0]])) * MM
+    const minZ = Math.min(0, ...this.spec.walls.flatMap((wall) => [wall.a[1], wall.b[1]])) * MM
+    const maxZ = Math.max(1, ...this.spec.walls.flatMap((wall) => [wall.a[1], wall.b[1]])) * MM
+    const width = maxX - minX
+    const depth = maxZ - minZ
     const floor = new THREE.Mesh(
       new THREE.BoxGeometry(width + 0.5, 0.06, depth + 0.5),
       new THREE.MeshStandardMaterial({ color: 0xb9ad9b, roughness: 1 }),
     )
-    floor.position.set(width / 2, -0.04, depth / 2)
+    floor.position.set((minX + maxX) / 2, -0.04, (minZ + maxZ) / 2)
     floor.receiveShadow = true
     root.add(floor)
 
-    const roomMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, transparent: true, opacity: 0.12, side: THREE.DoubleSide })
     for (const room of this.spec.rooms) {
       const label = this.makeLabel(room.name)
       label.position.set(room.at[0] * MM, 0.04, room.at[1] * MM)
@@ -146,15 +174,15 @@ export class FloorplanViewer {
     const canvas = document.createElement('canvas')
     canvas.width = 512
     canvas.height = 128
-    const ctx = canvas.getContext('2d')!
-    ctx.fillStyle = 'rgba(17,24,39,0.72)'
-    ctx.roundRect(4, 4, 504, 120, 22)
-    ctx.fill()
-    ctx.fillStyle = '#ffffff'
-    ctx.font = 'bold 48px sans-serif'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(value, 256, 64)
+    const context = canvas.getContext('2d')!
+    context.fillStyle = 'rgba(17,24,39,0.72)'
+    context.roundRect(4, 4, 504, 120, 22)
+    context.fill()
+    context.fillStyle = '#ffffff'
+    context.font = 'bold 48px sans-serif'
+    context.textAlign = 'center'
+    context.textBaseline = 'middle'
+    context.fillText(value, 256, 64)
     const texture = new THREE.CanvasTexture(canvas)
     texture.colorSpace = THREE.SRGBColorSpace
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }))
@@ -192,11 +220,11 @@ export class FloorplanViewer {
     cancelAnimationFrame(this.frame)
     this.resizeObserver.disconnect()
     this.controls.dispose()
-    this.scene.traverse((o) => {
-      if (o instanceof THREE.Mesh) o.geometry.dispose()
-      if (o instanceof THREE.Sprite) o.material.map?.dispose()
-    })
-    this.wallMaterials.forEach((m) => m.dispose())
+    const model = this.scene.getObjectByName('floorplan-model')
+    if (model) {
+      this.scene.remove(model)
+      disposeObjectResources(model)
+    }
     this.renderer.dispose()
     this.renderer.domElement.remove()
   }
