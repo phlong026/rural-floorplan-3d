@@ -1,4 +1,9 @@
-import json\nfrom pathlib import Path\nfrom types import SimpleNamespace\n\nfrom app import pipeline\nfrom app.pipeline import build_house_spec, run_cad_recognition
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from app import pipeline
+from app.pipeline import build_house_spec, run_cad_recognition
 
 
 def test_upstream_absolute_opening_coordinates_are_converted_to_local_mm():
