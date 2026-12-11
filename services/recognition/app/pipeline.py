@@ -291,9 +291,11 @@ def run_cad_recognition(
         str(drawing_path.resolve()),
         "--out",
         str(output_dir.resolve()),
+        "--px",
+        "24",
     ]
     if drawing_path.suffix.lower() == ".pdf":
-        command.extend(["--page", str(page_number)])
+        command.extend(["--page", str(page_number), "--dpi", "80"])
     if total_width_mm is not None:
         command.extend(["--total-width", str(total_width_mm)])
     if total_height_mm is not None:
