@@ -36,6 +36,11 @@ class WallSpec(BaseModel):
     bearing_status: Literal[
         "color_heuristic", "thickness_guess", "unknown", "reviewed"
     ] | None = None
+    bearing_from: Literal["drawing", "inferred", "unknown"] | None = Field(
+        default=None, alias="bearingFrom"
+    )
+    status: Literal["new", "existing"] | None = None
+    flush: Literal["N", "S", "E", "W", "C"] | None = None
     openings: list[OpeningSpec] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
