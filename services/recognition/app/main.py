@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .models import ConfirmRequest
+from .preview import build_preview_geometry
 from .pipeline import (
     RecognitionPipelineError,
     run_cad_recognition,
@@ -266,6 +267,7 @@ async def create_recognition(
     scale_mm_per_px: float | None = Form(default=None),
     scale_mm_per_unit: float | None = Form(default=None),
     page_number: int = Form(default=0),
+    allow_estimated_scale: bool = Form(default=False),
 ) -> dict[str, Any]:
     filename = Path(file.filename or "floorplan").name
     suffix = Path(filename).suffix.lower()
@@ -283,8 +285,12 @@ async def create_recognition(
     if not content:
         raise HTTPException(status_code=400, detail="上传文件为空")
 
+    estimated = allow_estimated_scale and all(
+        v is None for v in (total_width_mm, total_height_mm, scale_mm_per_px, scale_mm_per_unit)
+    )
+    raster_width = 12000.0 if estimated else total_width_mm
     if suffix in {".jpg", ".jpeg", ".png", ".webp"}:
-        _validate_raster_scale(total_width_mm, total_height_mm, scale_mm_per_px)
+        _validate_raster_scale(raster_width, total_height_mm, scale_mm_per_px)
     else:
         _validate_cad_scale(total_width_mm, total_height_mm, scale_mm_per_unit)
 
@@ -336,14 +342,14 @@ async def create_recognition(
                 if cad_error.code not in {"cad_recognition_failed", "no_cad_walls_detected"}:
                     raise
                 shutil.rmtree(output_dir, ignore_errors=True)
-                _validate_raster_scale(total_width_mm, total_height_mm, scale_mm_per_px)
+                _validate_raster_scale(raster_width, total_height_mm, scale_mm_per_px)
                 width, height, page_count = _render_pdf(content, normalized_path, page_number)
                 house_spec, summary, warnings = await asyncio.to_thread(
                     run_recognition,
                     normalized_path,
                     output_dir,
                     project_name,
-                    total_width_mm,
+                    raster_width,
                     total_height_mm,
                     scale_mm_per_px,
                 )
@@ -357,11 +363,22 @@ async def create_recognition(
                 normalized_path,
                 output_dir,
                 project_name,
-                total_width_mm,
+                raster_width,
                 total_height_mm,
                 scale_mm_per_px,
             )
             input_kind = "raster_image"
+
+        if estimated and input_kind in {"raster_image", "rasterized_pdf"}:
+            summary["scale_status"] = "estimated_preview"
+            summary["scale_source"] = "nominal_detected_width_12000mm"
+            warnings.append("未提供已知尺寸：采用名义外轮廓宽度 12000 mm 生成比例预览，尺寸并非真实测量，不能用于报价或施工。")
+        elif input_kind in {"raster_image", "rasterized_pdf"}:
+            summary["scale_status"] = "user_calibrated"
+        else:
+            summary["scale_status"] = "cad_review_required"
+        preview = await asyncio.to_thread(build_preview_geometry, house_spec)
+        warnings.extend(preview["warnings"])
 
         artifact_urls = {
             "source": f"/api/v1/recognitions/{recognition_id}/artifacts/source",
@@ -387,6 +404,7 @@ async def create_recognition(
             },
             "recognition": summary,
             "warnings": warnings,
+            "preview_geometry": preview,
             "house_spec": house_spec.model_dump(
                 mode="json", by_alias=True, exclude_none=True
             ),
@@ -435,6 +453,7 @@ def confirm_recognition(
     result["house_spec"] = payload.house_spec.model_dump(
         mode="json", by_alias=True, exclude_none=True
     )
+    result["preview_geometry"] = build_preview_geometry(payload.house_spec)
     result["status"] = "confirmed"
     result["review"] = {
         "status": "confirmed",

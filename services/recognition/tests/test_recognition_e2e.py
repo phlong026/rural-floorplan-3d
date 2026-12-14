@@ -54,3 +54,21 @@ def test_upload_runs_opencv_and_returns_house_spec(tmp_path, monkeypatch):
     )
     assert confirmation.status_code == 200, confirmation.text
     assert confirmation.json()["status"] == "confirmed"
+
+
+def test_opt_in_preview_without_known_dimensions(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "DATA_ROOT", tmp_path)
+    response = TestClient(main.app).post(
+        "/api/v1/recognitions",
+        data={"allow_estimated_scale": "true"},
+        files={"file": ("synthetic-plan.png", make_synthetic_plan(), "image/png")},
+    )
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["status"] == "needs_review"
+    assert result["recognition"]["scale_status"] == "estimated_preview"
+    assert result["recognition"]["scale_source"] == "nominal_detected_width_12000mm"
+    assert any("并非真实测量" in w for w in result["warnings"])
+    assert result["house_spec"]["walls"]
+    assert result["preview_geometry"]["roof"] == "not_modeled"
+    assert len(result["preview_geometry"]["wall_roles"]) == len(result["house_spec"]["walls"])
