@@ -1,0 +1,26 @@
+{
+  "name": "@rural-floorplan-3d/web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test:geometry": "node --experimental-strip-types --test tests/model.test.mjs tests/calibration.test.mjs",
+    "test:browser": "node tests/preview-smoke.mjs"
+  },
+  "dependencies": {
+    "three": "^0.180.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/three": "^0.180.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.7",
+    "vue-tsc": "^2.2.0",
+    "playwright": "1.51.1"
+  }
+}
