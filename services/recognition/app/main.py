@@ -153,8 +153,8 @@ def _validate_raster_scale(
         raise HTTPException(status_code=422, detail="总宽必须在 1000 至 100000 mm 之间")
     if total_height_mm is not None and not 1000 <= total_height_mm <= 100000:
         raise HTTPException(status_code=422, detail="总深必须在 1000 至 100000 mm 之间")
-    if scale_mm_per_px is not None and not 0.1 <= scale_mm_per_px <= 100:
-        raise HTTPException(status_code=422, detail="mm/像素比例必须在 0.1 至 100 之间")
+    if scale_mm_per_px is not None and not 0.01 <= scale_mm_per_px <= 100:
+        raise HTTPException(status_code=422, detail="mm/像素比例必须在 0.01 至 100 之间")
 
 
 def _validate_cad_scale(
