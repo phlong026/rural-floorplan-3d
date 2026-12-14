@@ -1,231 +1,108 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { HouseSpec, WallSpec } from './houseSpec'
-
-type DisplayMode = 'white' | 'transparent'
-
-const MM = 0.001
-
-function disposeObjectResources(root: THREE.Object3D) {
-  const geometries = new Set<THREE.BufferGeometry>()
-  const materials = new Set<THREE.Material>()
-  const textures = new Set<THREE.Texture>()
-
-  root.traverse((object) => {
-    if (object instanceof THREE.Mesh) {
-      geometries.add(object.geometry)
-      const meshMaterials = Array.isArray(object.material) ? object.material : [object.material]
-      meshMaterials.forEach((material) => materials.add(material))
-    }
-    if (object instanceof THREE.Sprite) {
-      const material = object.material
-      if (material.map) textures.add(material.map)
-      materials.add(material)
-    }
-  })
-
-  geometries.forEach((geometry) => geometry.dispose())
-  textures.forEach((texture) => texture.dispose())
-  materials.forEach((material) => material.dispose())
-}
-
-function wallMeshes(wall: WallSpec, defaultHeight: number, material: THREE.Material) {
-  const dx = wall.b[0] - wall.a[0]
-  const dz = wall.b[1] - wall.a[1]
-  const length = Math.hypot(dx, dz)
-  if (length <= 0) return []
-  const angle = Math.atan2(dz, dx)
-  const openings = [...(wall.openings ?? [])]
-    .filter((opening) => Number.isFinite(opening.from) && Number.isFinite(opening.to) && opening.to > opening.from)
-    .map((opening) => ({
-      ...opening,
-      from: Math.max(0, Math.min(length, opening.from)),
-      to: Math.max(0, Math.min(length, opening.to)),
-    }))
-    .filter((opening) => opening.to > opening.from)
-    .sort((a, b) => a.from - b.from)
-
-  const meshes: THREE.Mesh[] = []
-  const addBox = (start: number, end: number, bottom: number, top: number) => {
-    if (end - start < 1 || top - bottom < 1) return
-    const geometry = new THREE.BoxGeometry((end - start) * MM, (top - bottom) * MM, wall.thickness * MM)
-    const mesh = new THREE.Mesh(geometry, material)
-    const mid = (start + end) / 2
-    const x = (wall.a[0] + Math.cos(angle) * mid) * MM
-    const z = (wall.a[1] + Math.sin(angle) * mid) * MM
-    mesh.position.set(x, (bottom + top) * MM / 2, z)
-    mesh.rotation.y = -angle
-    mesh.castShadow = true
-    mesh.receiveShadow = true
-    meshes.push(mesh)
-  }
-
-  let cursor = 0
-  for (const opening of openings) {
-    const from = Math.max(cursor, opening.from)
-    const to = Math.max(from, opening.to)
-    const height = wall.height ?? defaultHeight
-    const sill = opening.type === 'door' || opening.type === 'hole' ? 0 : Math.max(0, opening.sill ?? 900)
-    const head = Math.min(height, Math.max(sill, opening.head ?? (opening.type === 'door' ? 2100 : 2400)))
-    addBox(cursor, from, 0, height)
-    addBox(from, to, 0, sill)
-    addBox(from, to, head, height)
-    cursor = Math.max(cursor, to)
-  }
-  addBox(cursor, length, 0, wall.height ?? defaultHeight)
-  return meshes
-}
+import type { HouseSpec } from './houseSpec'
+import type { PreviewGeometry } from './previewGeometry'
+import { buildFloorplanModel } from './modelGeometry'
+import type { DisplayMode } from './modelGeometry'
 
 export class FloorplanViewer {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
-  private camera: THREE.PerspectiveCamera
+  private camera = new THREE.PerspectiveCamera(42,1,0.01,200)
   private controls: OrbitControls
-  private frame = 0
+  private model: ReturnType<typeof buildFloorplanModel>
   private resizeObserver: ResizeObserver
+  private labels = new THREE.Group()
+  private center = new THREE.Vector3()
+  private radius = 1
+  private frame = 0
   private disposed = false
+  private contextLost: (event: Event) => void
 
-  constructor(
-    private host: HTMLElement,
-    private spec: HouseSpec,
-    initialMode: DisplayMode = 'white',
-  ) {
-    this.scene.background = null
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    this.renderer.setClearColor(0x000000, 0)
-    this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace
+  constructor(private host: HTMLElement,spec: HouseSpec,preview: PreviewGeometry,
+              mode: DisplayMode,opacity: number,onError: (message: string)=>void) {
+    this.renderer=new THREE.WebGLRenderer({antialias:true,alpha:true})
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio,2))
+    this.renderer.setClearColor(0x000000,0)
+    this.renderer.outputColorSpace=THREE.SRGBColorSpace
+    this.renderer.domElement.setAttribute('aria-label','可旋转的三维户型模型')
+    this.contextLost=(event)=>{
+      event.preventDefault()
+      cancelAnimationFrame(this.frame)
+      delete this.host.dataset.rendered
+      onError('3D 渲染上下文已丢失，请重新生成或刷新页面。')
+    }
+    this.renderer.domElement.addEventListener('webglcontextlost',this.contextLost)
     this.host.appendChild(this.renderer.domElement)
-
-    this.camera = new THREE.PerspectiveCamera(42, 1, 0.01, 200)
-    this.camera.position.set(10, 9, 12)
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement)
-    this.controls.enableDamping = true
-    this.controls.target.set(4.5, 1, 3.5)
-    this.controls.minDistance = 2
-    this.controls.maxDistance = 45
-    this.controls.maxPolarAngle = Math.PI * 0.49
-
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x687080, 2.1))
-    const sun = new THREE.DirectionalLight(0xffffff, 2.2)
-    sun.position.set(-7, 12, 8)
-    sun.castShadow = true
-    this.scene.add(sun)
-
-    const grid = new THREE.GridHelper(30, 30, 0x9ca3af, 0xd1d5db)
-    grid.position.y = -0.015
-    this.scene.add(grid)
-
-    this.buildModel(initialMode)
-    this.resizeObserver = new ResizeObserver(() => this.resize())
-    this.resizeObserver.observe(host)
-    this.resize()
-    this.animate()
-  }
-
-  private buildModel(mode: DisplayMode) {
-    const old = this.scene.getObjectByName('floorplan-model')
-    if (old) {
-      this.scene.remove(old)
-      disposeObjectResources(old)
+    this.controls=new OrbitControls(this.camera,this.renderer.domElement)
+    this.controls.enableDamping=true
+    this.controls.maxPolarAngle=Math.PI*0.49
+    this.scene.add(new THREE.HemisphereLight(0xffffff,0x8493a2,2.1))
+    const sun=new THREE.DirectionalLight(0xffffff,2.2)
+    sun.position.set(-7,12,8); this.scene.add(sun)
+    this.model=buildFloorplanModel(spec,preview)
+    this.scene.add(this.model.root,this.labels)
+    const bounds=new THREE.Box3().setFromObject(this.model.root)
+    if(!bounds.isEmpty()){
+      const sphere=bounds.getBoundingSphere(new THREE.Sphere())
+      this.center.copy(sphere.center); this.radius=Math.max(0.5,sphere.radius)
     }
-
-    const root = new THREE.Group()
-    root.name = 'floorplan-model'
-    const wallMaterial = new THREE.MeshStandardMaterial({
-      color: mode === 'white' ? 0xe8e9e7 : 0xddeeff,
-      roughness: 0.82,
-      transparent: mode === 'transparent',
-      opacity: mode === 'transparent' ? 0.28 : 1,
-      depthWrite: mode !== 'transparent',
-      side: THREE.DoubleSide,
-    })
-
-    for (const wall of this.spec.walls) {
-      for (const mesh of wallMeshes(wall, this.spec.height, wallMaterial)) root.add(mesh)
+    const markers=preview.regions.length?preview.regions.map(r=>({name:r.label,at:r.at})):spec.rooms
+    for(const marker of markers){
+      const canvas=document.createElement('canvas')
+      canvas.width=512;canvas.height=128
+      const ctx=canvas.getContext('2d')
+      if(!ctx)continue
+      ctx.fillStyle='rgba(24,42,56,0.84)';ctx.fillRect(4,4,504,120)
+      ctx.fillStyle='#fff';ctx.font='bold 44px sans-serif'
+      ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(marker.name,256,64,480)
+      const texture=new THREE.CanvasTexture(canvas)
+      texture.colorSpace=THREE.SRGBColorSpace
+      const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:texture,depthTest:false}))
+      sprite.position.set(marker.at[0]/1000,0.12,marker.at[1]/1000);sprite.scale.set(1.15,0.29,1)
+      this.labels.add(sprite)
     }
-
-    const minX = Math.min(0, ...this.spec.walls.flatMap((wall) => [wall.a[0], wall.b[0]])) * MM
-    const maxX = Math.max(1, ...this.spec.walls.flatMap((wall) => [wall.a[0], wall.b[0]])) * MM
-    const minZ = Math.min(0, ...this.spec.walls.flatMap((wall) => [wall.a[1], wall.b[1]])) * MM
-    const maxZ = Math.max(1, ...this.spec.walls.flatMap((wall) => [wall.a[1], wall.b[1]])) * MM
-    const width = maxX - minX
-    const depth = maxZ - minZ
-    const floor = new THREE.Mesh(
-      new THREE.BoxGeometry(width + 0.5, 0.06, depth + 0.5),
-      new THREE.MeshStandardMaterial({ color: 0xb9ad9b, roughness: 1 }),
-    )
-    floor.position.set((minX + maxX) / 2, -0.04, (minZ + maxZ) / 2)
-    floor.receiveShadow = true
-    root.add(floor)
-
-    for (const room of this.spec.rooms) {
-      const label = this.makeLabel(room.name)
-      label.position.set(room.at[0] * MM, 0.04, room.at[1] * MM)
-      root.add(label)
-    }
-
-    this.scene.add(root)
+    this.host.dataset.wallMeshes=String(this.model.stats.wallMeshes)
+    this.host.dataset.doors=String(this.model.stats.doors)
+    this.host.dataset.windows=String(this.model.stats.windows)
+    this.host.dataset.floorMeshes=String(this.model.stats.floors)
+    this.setDisplay(mode,opacity)
+    this.resizeObserver=new ResizeObserver(()=>this.resize())
+    this.resizeObserver.observe(host);this.resize();this.resetCamera();this.animate()
   }
-
-  private makeLabel(value: string) {
-    const canvas = document.createElement('canvas')
-    canvas.width = 512
-    canvas.height = 128
-    const context = canvas.getContext('2d')!
-    context.fillStyle = 'rgba(17,24,39,0.72)'
-    context.roundRect(4, 4, 504, 120, 22)
-    context.fill()
-    context.fillStyle = '#ffffff'
-    context.font = 'bold 48px sans-serif'
-    context.textAlign = 'center'
-    context.textBaseline = 'middle'
-    context.fillText(value, 256, 64)
-    const texture = new THREE.CanvasTexture(canvas)
-    texture.colorSpace = THREE.SRGBColorSpace
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }))
-    sprite.scale.set(1.15, 0.29, 1)
-    return sprite
+  setDisplay(mode: DisplayMode,opacity: number) {
+    this.model.setMode(mode,opacity)
+    this.host.dataset.exteriorOpacity=String(mode==='white'?1:opacity)
   }
-
-  setMode(mode: DisplayMode) {
-    this.buildModel(mode)
-  }
-
   resetCamera() {
-    this.camera.position.set(10, 9, 12)
-    this.controls.target.set(4.5, 1, 3.5)
+    const vertical=THREE.MathUtils.degToRad(this.camera.fov/2)
+    const horizontal=Math.atan(Math.tan(vertical)*this.camera.aspect)
+    const distance=this.radius/Math.sin(Math.min(vertical,horizontal))*1.12
+    this.camera.near=Math.max(0.01,this.radius/1000)
+    this.camera.far=Math.max(200,distance*12);this.camera.updateProjectionMatrix()
+    this.controls.target.copy(this.center)
+    this.camera.position.copy(this.center).addScaledVector(new THREE.Vector3(0.8,1.3,1).normalize(),distance)
+    this.controls.minDistance=Math.max(0.2,this.radius/12)
+    this.controls.maxDistance=Math.max(distance*4,this.radius*8)
     this.controls.update()
   }
-
   private resize() {
-    const width = Math.max(1, this.host.clientWidth)
-    const height = Math.max(1, this.host.clientHeight)
-    this.renderer.setSize(width, height, false)
-    this.camera.aspect = width / height
-    this.camera.updateProjectionMatrix()
+    const width=Math.max(1,this.host.clientWidth),height=Math.max(1,this.host.clientHeight)
+    this.renderer.setSize(width,height,false)
+    this.camera.aspect=width/height;this.camera.updateProjectionMatrix()
   }
-
-  private animate = () => {
-    if (this.disposed) return
-    this.frame = requestAnimationFrame(this.animate)
-    this.controls.update()
-    this.renderer.render(this.scene, this.camera)
+  private animate=()=>{
+    if(this.disposed)return
+    this.controls.update();this.renderer.render(this.scene,this.camera)
+    this.host.dataset.rendered='true'
+    this.frame=requestAnimationFrame(this.animate)
   }
-
-  dispose() {
-    this.disposed = true
-    cancelAnimationFrame(this.frame)
-    this.resizeObserver.disconnect()
-    this.controls.dispose()
-    const model = this.scene.getObjectByName('floorplan-model')
-    if (model) {
-      this.scene.remove(model)
-      disposeObjectResources(model)
-    }
-    this.renderer.dispose()
-    this.renderer.domElement.remove()
+  dispose(){
+    this.disposed=true;cancelAnimationFrame(this.frame);this.resizeObserver.disconnect()
+    this.controls.dispose();this.model.dispose()
+    this.labels.traverse(o=>{if(o instanceof THREE.Sprite){o.material.map?.dispose();o.material.dispose()}})
+    this.renderer.domElement.removeEventListener('webglcontextlost',this.contextLost)
+    this.renderer.dispose();this.renderer.domElement.remove()
+    for(const key of ['wallMeshes','doors','windows','floorMeshes','exteriorOpacity','rendered'])delete this.host.dataset[key]
   }
 }

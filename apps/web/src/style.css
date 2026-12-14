@@ -1,6 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
-
-:root { font-family: 'DM Sans', 'Noto Sans SC', sans-serif; color: #e5e7eb; background: #0b1120; font-synthesis: none; }
+:root { font-family: system-ui, 'Microsoft YaHei', sans-serif; color: #e5e7eb; background: #0b1120; font-synthesis: none; }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; min-height: 100vh; background: radial-gradient(ellipse at 50% -20%, #26364c 0, #0b1120 55%); }
 button { font: inherit; cursor: pointer; }
@@ -30,3 +28,13 @@ h1 { margin: 0; color: #f8fafc; font-size: clamp(26px, 4vw, 38px); letter-spacin
 .info-grid b { color: #dbeafe; font-size: 13px; }
 .info-grid p { margin: 6px 0 0; color: #8797aa; font-size: 11px; line-height: 1.6; }
 @media (max-width: 760px) { .topbar { align-items: flex-start; flex-direction: column; } .info-grid { grid-template-columns: 1fr; } .canvas-host { height: 58vh; min-height: 340px; } .viewer-footer { flex-direction: column; } }
+
+.upload-controls label {display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:#dce6f2;font-size:13px}
+.upload-controls input {min-width:0;max-width:100%;padding:8px;background:#0f172a;color:#e5e7eb;border:1px solid #475569;border-radius:7px}
+.opacity-control {display:flex;align-items:center;gap:6px;color:#dbeafe;font-size:12px}
+.opacity-control input {width:110px}
+.viewport-message {position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:#24364a;font-weight:600;z-index:2;pointer-events:none}
+.review-notes {padding:12px 20px;color:#b5c6d8;font-size:12px}
+.review-notes p {margin:8px 0}
+.viewer-footer a {color:#9cd7ff}
+button:disabled {opacity:.5;cursor:not-allowed}
